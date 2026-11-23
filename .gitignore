@@ -5,5 +5,3 @@ __pycache__/
 # Editor and tool folders
 .vscode/
 .idea/
-.claude/
-CLAUDE.md
