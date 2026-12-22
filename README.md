@@ -1,77 +1,68 @@
-# MARIE275 Interpreter (M275)
+# MARIE275 Interpreter
 
-A Python interpreter for **MARIE275**: the MARIE machine from Chapter 4 of the
-textbook plus five new instructions (`Mult`, `Div`, `And`, `Or`, `Not`), and the
-bonus array instructions `LoadI`, `StoreI` and `AddI`.
+A Python interpreter for **MARIE275**: the MARIE machine plus `Mult`, `Div`, `And`, `Or`, `Not`
+and the pointer instructions `LoadI`, `StoreI`, `AddI`. Standard library only, Python 3.8+.
 
-It reads a `.mas` program, loads it into a 4096-word memory and runs it
-instruction by instruction, with 16-bit two's-complement arithmetic.
+![The visualizer running a multiplication loop](docs/demo/visualizer.png)
 
-## Requirements
-
-- Python 3.8 or newer
-- Standard library only, nothing to install
-
-## How to run
+## Quick start
 
 ```
-python interpreter.py program.mas                  # run
-python interpreter.py program.mas --input 6 7      # values for Input, in order
-python interpreter.py program.mas --trace          # also print a trace
+python interpreter.py tests/test_cases/test1.mas --input 6 7            # prints 13
+python interpreter.py tests/test_cases/test1.mas --input 6 7 --trace    # with a trace
+python -m marie.visualizer tests/test_cases/test2.mas --input 6 7 -o run.html
 ```
 
-### Command-line options
+The last command writes one self-contained page that replays the run: fetch, advance,
+execute, the 16 bits of AC, memory writes and output. Open it in any browser
+(Space plays, arrow keys step). A ready example is in `docs/demo/multiply.html`.
+
+## Command line
 
 | Option | Meaning |
 |---|---|
-| `program.mas` | the MARIE275 program to run (required) |
-| `--input N ...` | values handed to `Input`, in order. Each must be a whole number from -32768 to 32767, otherwise an error is reported before the program runs |
-| `--trace` | after every instruction (including `Halt`) print its address, the instruction and AC on standard error, e.g. `004  Add D         AC=9` |
+| `program.mas` | the program to run |
+| `--input N ...` | values for `Input`, in order, each from -32768 to 32767 |
+| `--trace` | after each instruction print address, instruction and AC on standard error |
 
-### Output and errors
+- Standard output holds only the values printed by `Output`.
+- An error is one line on standard error: `Error (line N): message`. Line 0 means no source
+  line is involved (bad `--input` value, unreadable file).
+- Exit codes: `0` halted, `1` MARIE275 error, `2` wrong command-line usage.
 
-- Standard output contains **only** the values printed by `Output`, one per line, in decimal.
-- An error prints one line on standard error, `Error (line N): message`, and the
-  program exits with code 1. Output printed before the error stays printed.
-- `N` is the source line number (blank lines and comments count). Problems that
-  are not on a source line (a bad `--input` value, a missing file) use line 0.
-- Exit codes: `0` finished with `Halt`, `1` MARIE275 error, `2` wrong command-line usage.
+## How it works
 
-## How to run the tests
+```mermaid
+flowchart LR
+    F[".mas file"] --> P["parser.py<br>lines"]
+    P --> L["loader.py<br>two passes"]
+    L --> M[("machine.py<br>4096 words, AC, PC")]
+    M <--> E["executor.py<br>fetch, decode, execute"]
+    E --> A["alu.py<br>16-bit maths"]
+    E --> IO["io_handler.py<br>Input, Output, trace"]
+    I["isa.py<br>instruction table"] -.-> L
+```
+
+Details and design decisions: [docs/design-notes.md](docs/design-notes.md).
+Full report: [docs/report.pdf](docs/report.pdf).
+
+## Tests
 
 ```
-python tests/run_tests.py
+python tests/run_tests.py              # 17 MARIE275 programs, compared with expected output
+python -m unittest discover -s tests -t .   # unit tests: ALU, error table, CLI, visualizer
 ```
-
-This runs every `tests/test_cases/testN.mas`, taking the input values from the
-first line of the program (`/ Input: 6 7` or `/ Input: none`). It compares
-standard output with `testN_output.txt` exactly and, for programs that end with an
-error, checks that the error is on the same line. It prints a PASS/FAIL table.
-
-| Test | What it checks |
-|---|---|
-| 1-5 | provided, with given answers: input/add, loops, if-else, 16-bit arithmetic, division by zero |
-| 6-10 | provided: countdown loop, logic + Hex data, sum 1..n, factorial overflow, missing Halt |
-| 11 | error: no input left |
-| 12 | error: undefined label (loading error, so nothing is printed) |
-| 13 | edge cases: -32768 / -1, a label that is also a hex number (`A`), any-case instruction names, `Hex 8000` |
-| 14 | edge case: a loop that runs zero times, a program that prints nothing |
-| 15 | error: more than 100,000 steps (infinite loop) |
-| 16 | bonus: sum of an array with `AddI` |
-| 17 | bonus: copy an array with `LoadI` / `StoreI` |
 
 ## Project layout
 
 ```
-interpreter.py          entry point
-marie/errors.py         MarieError: "Error (line N): message"
-marie/parser.py         stage 1: split each line into label / instruction / operand
-marie/loader.py         stage 2: two passes, symbol table, loading errors
-marie/machine.py        stage 3: memory (4096 words), AC, PC, 16-bit wrap
-marie/executor.py       stage 4: fetch-decode-execute loop, one method per instruction
-marie/io_handler.py     stage 5: input values, Output, trace
-marie/cli.py            command line, error reporting, exit codes
-tests/run_tests.py      test runner
-tests/test_cases/       test1 .. test17 (.mas and _output.txt)
-docs/design-notes.md    how memory, instructions and the symbol table are represented
+interpreter.py       entry point (also: python -m marie)
+marie/               the interpreter package
+tests/test_*.py      unit tests
+tests/test_cases/    test1 .. test17 with expected output
+docs/                design notes, report, demo
 ```
+
+## License
+
+Copyright © 2026 ABDEL RAHMAN WASFI FAWWAZ ALDHMOUR. All rights reserved. See [LICENSE](LICENSE).

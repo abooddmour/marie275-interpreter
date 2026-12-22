@@ -3,21 +3,23 @@
 ## Stages
 
 ```
-.mas text --parser--> parsed lines --loader--> memory + symbol table --executor--> output
+.mas text --parser--> source lines --loader--> memory + symbol table --executor--> output
 ```
 
-1. **Parser** (`marie/parser.py`) - removes comments (`/` to end of line), skips
-   blank lines, and turns each remaining line into a tuple
-   `(line_no, label, mnemonic, operand)`. Line numbers are counted on the raw file,
-   so blank and comment lines still count.
-2. **Loader** (`marie/loader.py`) - two passes over the parsed lines. Line *i* of
-   the list gets address *i*.
-   - Pass 1 builds the symbol table and checks instruction names and operand counts.
-   - Pass 2 resolves operands to addresses and writes every word into memory.
-   Two passes are needed because a label can be used before the line that defines it.
-3. **Machine** (`marie/machine.py`) - memory and the AC / PC registers.
-4. **Executor** (`marie/executor.py`) - the fetch, advance PC, execute loop.
-5. **IO handler** (`marie/io_handler.py`) - `Input` values, `Output`, `--trace`.
+| Module | Responsibility |
+|---|---|
+| `parser.py` | strips comments, splits lines into `SourceLine(number, label, mnemonic, operand)` |
+| `loader.py` | pass 1: addresses, symbol table, shape checks. Pass 2: operands to addresses, write words |
+| `machine.py` | memory, AC, PC, the `Instruction` type |
+| `executor.py` | fetch, advance PC, execute; one handler per instruction |
+| `alu.py` | pure 16-bit functions with no machine state |
+| `isa.py` | the instruction set, written once and used by the loader |
+| `numbers.py` | decimal parsing shared by `Dec` and `--input` |
+| `io_handler.py` | `Input`, `Output`, `--trace` |
+| `cli.py` | arguments, file reading, error reporting, exit codes |
+| `visualizer.py` | records a run through the same executor and renders it as HTML |
+
+Two passes are needed because a label can be used before the line that defines it.
 
 ## Memory
 
@@ -44,11 +46,11 @@
 ## Registers and numbers
 
 - `machine.ac` and `machine.pc` are plain ints. PC starts at 0.
-- Every result goes through `to_signed16()`, which keeps the low 16 bits and
+- Every result goes through `alu.wrap16()`, which keeps the low 16 bits and
   reads them back as two's complement (32767 + 1 -> -32768).
 - `Div` rounds toward zero using the absolute values and the sign, not Python's
   `//` (which rounds down). `-32768 / -1` wraps to `-32768`.
-- `Not` flips all 16 bits (`ac ^ 0xFFFF`); `And` / `Or` work on the 16-bit patterns.
+- `Not` flips all 16 bits (`~ac`, then wrapped); `And` / `Or` work on the 16-bit patterns.
 
 ## Symbol table
 
@@ -66,3 +68,7 @@
   from 0 to 4095, otherwise "address out of range" on that instruction's line.
 - **Exit codes**: 0 on Halt, 1 on any MARIE275 error, 2 on wrong command-line usage
   (argparse).
+
+- **Text encoding**: UTF-8 (with or without BOM) and UTF-16 are accepted; undecodable bytes are
+  replaced, so a stray character in a comment does not reject the program.
+- **Line numbers** count only real line endings (LF, CRLF, CR).
