@@ -1,7 +1,7 @@
 # MARIE275 Interpreter
 
 A Python interpreter for **MARIE275**: the MARIE machine plus `Mult`, `Div`, `And`, `Or`, `Not`
-and the pointer instructions `LoadI`, `StoreI`, `AddI`. Standard library only, Python 3.8+.
+and the pointer instructions `LoadI`, `StoreI`, `AddI`. Standard library only, Python 3.10+.
 
 ![The visualizer running a multiplication loop](docs/demo/visualizer.png)
 
