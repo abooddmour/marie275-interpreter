@@ -1,165 +1,132 @@
 """Stage 2: loading.
 
-Takes the parsed lines from parser.py and fills the machine's memory.
-Each parsed line gets the next address, starting at 000.
+Line i of the parsed program gets address i. Loading needs two passes,
+because a label may be used before the line that defines it:
 
-Loading needs TWO passes because a program may use a label before the
-line that defines it (for example "Jump Done" above "Done,"):
-
-    Pass 1: give every line its address and build the symbol table
-            (label -> address). Also check instruction names and
-            how many operands each line has.
-    Pass 2: now that every label is known, turn each operand into an
-            address and place the instructions and data words in memory.
-
-All loading errors from the project description are found here.
+    pass 1  give every line an address, build the symbol table,
+            check instruction names and operand counts
+    pass 2  turn operands into addresses and write the words to memory
 """
 
 import re
+from typing import Dict, List
 
+from marie.alu import wrap16
 from marie.errors import MarieError
-from marie.machine import Instruction, MAX_ADDRESS, to_signed16
-from marie.parser import is_valid_label
+from marie.isa import (CONDITION, DATA_DIRECTIVES, INSTRUCTIONS, NO_OPERAND,
+                       SKIPCOND_CONDITIONS)
+from marie.machine import MAX_ADDRESS, Instruction, Machine, Word
+from marie.numbers import is_decimal, shorten, to_word
+from marie.parser import SourceLine, is_valid_label
 
-# Every instruction: lower-case name -> (canonical name, takes an operand?)
-# Instruction names are not case-sensitive, so we look them up in lower case.
-INSTRUCTIONS = {
-    "load":     ("Load", True),
-    "store":    ("Store", True),
-    "clear":    ("Clear", False),
-    "add":      ("Add", True),
-    "subt":     ("Subt", True),
-    "mult":     ("Mult", True),
-    "div":      ("Div", True),
-    "and":      ("And", True),
-    "or":       ("Or", True),
-    "not":      ("Not", False),
-    "input":    ("Input", False),
-    "output":   ("Output", False),
-    "jump":     ("Jump", True),
-    "skipcond": ("Skipcond", True),
-    "halt":     ("Halt", False),
-    # Bonus: array instructions that use a pointer (X holds an address).
-    "loadi":    ("LoadI", True),
-    "storei":   ("StoreI", True),
-    "addi":     ("AddI", True),
-}
+_HEX = re.compile(r"[0-9A-Fa-f]+")
 
-# Data directives: they put a number in memory instead of an instruction.
-DATA_DIRECTIVES = {"dec": "Dec", "hex": "Hex"}
-
-# The only conditions Skipcond accepts: 000 (AC < 0), 400 (AC = 0), 800 (AC > 0).
-SKIPCOND_CONDITIONS = (0x000, 0x400, 0x800)
-
-DEC_PATTERN = re.compile(r"^[+-]?[0-9]+$")    # e.g. 5, -7, +12
-HEX_PATTERN = re.compile(r"^[0-9A-Fa-f]+$")   # e.g. 00FF, ffff, 8
+SymbolTable = Dict[str, int]
 
 
-def load_program(parsed_lines, machine):
-    """Load the parsed program into machine.memory.
-
-    Returns the symbol table (a dict: label -> address).
-    Raises MarieError for any loading error.
-    """
-    symbols = first_pass(parsed_lines)
-    second_pass(parsed_lines, symbols, machine)
+def load_program(lines: List[SourceLine], machine: Machine) -> SymbolTable:
+    """Fill the machine's memory and return the symbol table."""
+    symbols = first_pass(lines)
+    second_pass(lines, symbols, machine)
     return symbols
 
 
-# ---------------------------------------------------------------- pass 1
-
-def first_pass(parsed_lines):
-    """Give each line an address, build the symbol table, check names."""
-    symbols = {}
-    for address, (line_no, label, mnemonic, operand) in enumerate(parsed_lines):
-        # The program must fit in memory (addresses 000..FFF).
+def first_pass(lines: List[SourceLine]) -> SymbolTable:
+    symbols: SymbolTable = {}
+    for address, line in enumerate(lines):
         if address > MAX_ADDRESS:
-            raise MarieError(line_no, "program does not fit in memory (address out of range)")
-
-        # Record the label. Labels are case-sensitive, so "Sum" != "sum".
-        if label is not None:
-            if label in symbols:
-                raise MarieError(line_no, f"duplicate label '{label}'")
-            symbols[label] = address
-
-        # Check the instruction name and the number of operands.
-        key = mnemonic.lower()
-        if key in DATA_DIRECTIVES:
-            needs_operand = True
-        elif key in INSTRUCTIONS:
-            needs_operand = INSTRUCTIONS[key][1]
-        else:
-            raise MarieError(line_no, f"unknown instruction '{mnemonic}'")
-
-        if needs_operand and operand is None:
-            raise MarieError(line_no, f"missing operand for '{mnemonic}'")
-        if not needs_operand and operand is not None:
-            raise MarieError(line_no, f"extra operand '{operand}' for '{mnemonic}'")
+            raise MarieError(line.number,
+                             "program does not fit in memory (address out of range)")
+        if line.label is not None:
+            if line.label in symbols:             # labels are case-sensitive
+                raise MarieError(line.number, f"duplicate label '{line.label}'")
+            symbols[line.label] = address
+        _check_shape(line)
     return symbols
 
 
-# ---------------------------------------------------------------- pass 2
+def _check_shape(line: SourceLine) -> None:
+    """The instruction exists and has the right number of operands."""
+    key = line.mnemonic.lower()
+    if key in DATA_DIRECTIVES:
+        needs_operand = True
+    elif key in INSTRUCTIONS:
+        needs_operand = INSTRUCTIONS[key].operand != NO_OPERAND
+    else:
+        raise MarieError(line.number, f"unknown instruction '{line.mnemonic}'")
 
-def second_pass(parsed_lines, symbols, machine):
-    """Place every instruction and data word in memory."""
-    for address, (line_no, label, mnemonic, operand) in enumerate(parsed_lines):
-        key = mnemonic.lower()
-
-        if key in DATA_DIRECTIVES:
-            word = parse_data(line_no, key, operand)           # an int
-        else:
-            name = INSTRUCTIONS[key][0]
-            if operand is None:
-                value = None
-            elif name == "Skipcond":
-                value = parse_condition(line_no, operand)
-            else:
-                value = resolve_address(line_no, operand, symbols)
-            word = Instruction(name, value, operand, line_no)
-
-        machine.write(address, word)
-        machine.source_lines[address] = line_no
+    if needs_operand and line.operand is None:
+        raise MarieError(line.number, f"missing operand for '{line.mnemonic}'")
+    if not needs_operand and line.operand is not None:
+        raise MarieError(line.number,
+                         f"extra operand '{line.operand}' for '{line.mnemonic}'")
 
 
-def parse_data(line_no, directive, text):
-    """Turn the operand of Dec / Hex into a 16-bit signed int."""
-    if directive == "dec":
-        if not DEC_PATTERN.match(text):
-            raise MarieError(line_no, f"invalid decimal number '{text}'")
-        value = int(text)
-        if value < -32768 or value > 32767:
-            raise MarieError(line_no, f"number out of range: {text} (Dec must be -32768 to 32767)")
-        return value
+def second_pass(lines: List[SourceLine], symbols: SymbolTable,
+                machine: Machine) -> None:
+    for address, line in enumerate(lines):
+        machine.write(address, _build_word(line, symbols))
+        machine.source_lines[address] = line.number
 
-    # Hex: 0000 .. FFFF. Values 8000..FFFF are negative (Hex FFFF is -1).
-    if not HEX_PATTERN.match(text):
-        raise MarieError(line_no, f"invalid hex number '{text}'")
+
+def _build_word(line: SourceLine, symbols: SymbolTable) -> Word:
+    key = line.mnemonic.lower()
+    if key == "dec":
+        return _decimal_data(line)
+    if key == "hex":
+        return _hex_data(line)
+
+    spec = INSTRUCTIONS[key]
+    value = None
+    if spec.operand == CONDITION:
+        value = _condition(line)
+    elif spec.operand != NO_OPERAND:
+        value = _address(line, symbols)
+    return Instruction(spec.name, value, line.operand, line.number)
+
+
+def _decimal_data(line: SourceLine) -> int:
+    text = line.operand
+    if not is_decimal(text):
+        raise MarieError(line.number, f"invalid decimal number '{shorten(text)}'")
+    value = to_word(text)
+    if value is None:
+        raise MarieError(line.number,
+                         f"number out of range: {shorten(text)} (Dec must be -32768 to 32767)")
+    return value
+
+
+def _hex_data(line: SourceLine) -> int:
+    """Hex 0000..FFFF; values from 8000 up are negative."""
+    text = line.operand
+    if not _HEX.fullmatch(text):
+        raise MarieError(line.number, f"invalid hex number '{shorten(text)}'")
     value = int(text, 16)
     if value > 0xFFFF:
-        raise MarieError(line_no, f"number out of range: {text} (Hex must be 0000 to FFFF)")
-    return to_signed16(value)
+        raise MarieError(line.number,
+                         f"number out of range: {shorten(text)} (Hex must be 0000 to FFFF)")
+    return wrap16(value)
 
 
-def parse_condition(line_no, text):
-    """Skipcond takes only 000, 400 or 800 (written in hex)."""
-    if HEX_PATTERN.match(text) and int(text, 16) in SKIPCOND_CONDITIONS:
+def _condition(line: SourceLine) -> int:
+    text = line.operand
+    if _HEX.fullmatch(text) and int(text, 16) in SKIPCOND_CONDITIONS:
         return int(text, 16)
-    raise MarieError(line_no, f"invalid Skipcond condition '{text}' (use 000, 400 or 800)")
+    raise MarieError(line.number,
+                     f"invalid Skipcond condition '{shorten(text)}' (use 000, 400 or 800)")
 
 
-def resolve_address(line_no, text, symbols):
-    """Turn an operand into an address.
-
-    A label is tried first, then a hex address. So if a word is both a
-    label and a valid hex number (for example "A"), it means the label.
-    """
+def _address(line: SourceLine, symbols: SymbolTable) -> int:
+    """A label wins over a hex number when a word is both (for example A)."""
+    text = line.operand
     if text in symbols:
         return symbols[text]
-    if HEX_PATTERN.match(text):
+    if _HEX.fullmatch(text):
         address = int(text, 16)
         if address > MAX_ADDRESS:
-            raise MarieError(line_no, f"address out of range: {text} (memory ends at FFF)")
+            raise MarieError(line.number,
+                             f"address out of range: {shorten(text)} (memory ends at FFF)")
         return address
     if is_valid_label(text):
-        raise MarieError(line_no, f"undefined label '{text}'")
-    raise MarieError(line_no, f"invalid operand '{text}'")
+        raise MarieError(line.number, f"undefined label '{text}'")
+    raise MarieError(line.number, f"invalid operand '{shorten(text)}'")
