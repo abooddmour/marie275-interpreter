@@ -20,6 +20,9 @@ LOADING = [
     ("huge Dec", "Halt\nX, Dec " + "9" * 5000 + "\n", 2),
     ("address out of range", "Load 1000\n", 1),
     ("bad Skipcond", "Skipcond 200\n", 1),
+    ("invalid decimal", "Halt\nX, Dec 1.5\n", 2),
+    ("invalid hex", "X, Hex 0xG\n", 1),
+    ("invalid operand", "Halt\nLoad 1-2\n", 2),
 ]
 
 RUNNING = [
